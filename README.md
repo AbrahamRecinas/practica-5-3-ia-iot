@@ -118,6 +118,10 @@ Inspeccionado directamente desde `GET https://grua-abraham.duckdns.org/api/publi
 ## 5. Instalación y Ejecución del Servicio Auxiliar (`backend/`)
 
 ### En Windows (Desarrollo y pruebas locales)
+
+**Opción rápida (doble clic o consola):** ejecuta [`iniciar-local.bat`](./iniciar-local.bat) desde la raíz del proyecto. El script verifica Python, crea `backend\.venv` e instala dependencias si faltan, genera `backend\.env` desde `.env.example` (avisando si faltan claves), levanta el backend en `127.0.0.1:8001` y el frontend estático en `127.0.0.1:5500` en ventanas separadas y abre `http://127.0.0.1:5500/frontend/` en el navegador.
+
+**Opción manual (PowerShell):**
 ```powershell
 cd c:\Universidad\IoT\proyecto-grua-iot\practica-5-3-ia-iot\backend
 python -m venv .venv
