@@ -7,6 +7,7 @@
  */
 
 import { APP_LIMITS, ENDPOINTS, REAL_MOD_GRUA_12F_CATALOG, STORAGE_KEYS } from './config.js';
+import { validateJwtForWs } from './ws-client.js';
 
 export class ApiClientError extends Error {
   constructor(message, { status = 0, code = 'API_ERROR', latencyMs = 0 } = {}) {
@@ -85,7 +86,12 @@ export class MainApiClient {
       const savedToken = window.sessionStorage.getItem(STORAGE_KEYS.SESSION_JWT);
       const savedUser = window.sessionStorage.getItem(STORAGE_KEYS.SESSION_USER);
       if (savedToken) {
-        this._token = savedToken;
+        const jwtCheck = validateJwtForWs(savedToken);
+        if (!jwtCheck.valid) {
+          this.clearSession();
+          return;
+        }
+        this._token = jwtCheck.token;
       }
       if (savedUser) {
         this._user = JSON.parse(savedUser);

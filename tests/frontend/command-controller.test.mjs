@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 
 import { CONTROLLER_STATES, VoiceCommandController } from '../../frontend/js/command-controller.js';
 import { MODES, REAL_MOD_GRUA_12F_CATALOG, normalizeVoiceBaseUrl } from '../../frontend/js/config.js';
-import { buildOperatorWsUrl, maskWsTokenUrl } from '../../frontend/js/ws-client.js';
+import {
+  OperatorWsClient,
+  buildOperatorWsUrl,
+  maskWsTokenUrl,
+  parseJwtPayload,
+  validateJwtForWs,
+} from '../../frontend/js/ws-client.js';
 
 function createFakeTimers() {
   let seq = 0;
@@ -268,4 +274,130 @@ test('normalizeVoiceBaseUrl soporta local 127.0.0.1:8001 y producción HTTPS /vo
   assert.equal(normalizeVoiceBaseUrl('http://127.0.0.1:8001'), 'http://127.0.0.1:8001/voice');
   assert.equal(normalizeVoiceBaseUrl('http://127.0.0.1:8001/voice/'), 'http://127.0.0.1:8001/voice');
   assert.equal(normalizeVoiceBaseUrl('https://grua-abraham.duckdns.org/voice'), 'https://grua-abraham.duckdns.org/voice');
+});
+
+function makeTestJwt(payloadObj) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  return `${header}.${payload}.test_signature`;
+}
+
+test('buildOperatorWsUrl limpia prefijo Bearer, espacios y evita barra extra o doble ?', () => {
+  const jwt = makeTestJwt({ sub: '1', exp: 9999999999 });
+  const url = buildOperatorWsUrl('https://grua-abraham.duckdns.org///', 1, `  Bearer ${jwt}  `);
+  assert.equal(url, `wss://grua-abraham.duckdns.org/ws/vehiculo/1?token=${jwt}`);
+  assert.equal(url.includes('/1/?'), false);
+  assert.equal((url.match(/\?/g) || []).length, 1);
+  assert.equal(maskWsTokenUrl(url), 'wss://grua-abraham.duckdns.org/ws/vehiculo/1?token=***');
+});
+
+test('validateJwtForWs y parseJwtPayload aceptan JWT vigente y rechazan expirado o malformado', () => {
+  const nowMs = 1_700_000_000_000;
+  const validJwt = makeTestJwt({ id_usuario: 1, exp: Math.floor(nowMs / 1000) + 600 });
+  const expiredJwt = makeTestJwt({ id_usuario: 1, exp: Math.floor(nowMs / 1000) - 30 });
+
+  assert.equal(parseJwtPayload(validJwt)?.id_usuario, 1);
+  assert.equal(parseJwtPayload('invalido'), null);
+
+  const ok = validateJwtForWs(`Bearer ${validJwt}`, nowMs);
+  assert.equal(ok.valid, true);
+  assert.equal(ok.expired, false);
+  assert.equal(ok.token, validJwt);
+
+  const exp = validateJwtForWs(expiredJwt, nowMs);
+  assert.equal(exp.valid, false);
+  assert.equal(exp.expired, true);
+
+  const bad = validateJwtForWs('no-es-jwt', nowMs);
+  assert.equal(bad.valid, false);
+  assert.equal(bad.expired, false);
+});
+
+test('OperatorWsClient: no abre socket ni reintenta si el JWT expiró e invoca onAuthExpired', () => {
+  const nowMs = 1_700_000_000_000;
+  const expiredJwt = makeTestJwt({ sub: '1', exp: Math.floor(nowMs / 1000) - 60 });
+  const socketsCreated = [];
+  const statuses = [];
+  let expiredReason = null;
+
+  class MockWebSocket {
+    constructor(...args) {
+      socketsCreated.push(args);
+    }
+  }
+
+  const client = new OperatorWsClient({
+    apiBaseUrl: 'https://grua-abraham.duckdns.org',
+    WebSocketImpl: MockWebSocket,
+    now: () => nowMs,
+    onStatusChange: (s) => statuses.push(s),
+    onAuthExpired: (r) => {
+      expiredReason = r;
+    },
+  });
+
+  const started = client.connect(1, expiredJwt);
+  assert.equal(started, false);
+  assert.equal(socketsCreated.length, 0);
+  assert.equal(statuses.at(-1).authExpired, true);
+  assert.equal(statuses.at(-1).statusText, 'Sesión expirada');
+  assert.ok(expiredReason);
+});
+
+test('OperatorWsClient: 1 solo argumento en new WebSocket, idempotencia en CONNECTING y sin reintentos en 4401/4403/4404', () => {
+  const nowMs = 1_700_000_000_000;
+  const validJwt = makeTestJwt({ sub: '1', exp: Math.floor(nowMs / 1000) + 1800 });
+  const created = [];
+  const statuses = [];
+  let authExpiredCount = 0;
+
+  class MockWebSocket {
+    constructor(...args) {
+      this.args = args;
+      this.readyState = 0; // CONNECTING
+      this.sent = [];
+      created.push(this);
+    }
+    send(data) {
+      this.sent.push(data);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+
+  const client = new OperatorWsClient({
+    apiBaseUrl: 'https://grua-abraham.duckdns.org',
+    WebSocketImpl: MockWebSocket,
+    heartbeatMs: 0,
+    now: () => nowMs,
+    onStatusChange: (s) => statuses.push(s),
+    onAuthExpired: () => {
+      authExpiredCount += 1;
+    },
+  });
+
+  assert.equal(client.connect(1, validJwt), true);
+  assert.equal(created.length, 1);
+  // Estrictamente 1 argumento en new WebSocket(url)
+  assert.equal(created[0].args.length, 1);
+
+  // Llamada repetida mientras sigue CONNECTING al mismo vehículo+token no abre segundo socket
+  assert.equal(client.connect(1, validJwt), true);
+  assert.equal(created.length, 1);
+
+  // Simular cierre inmediato del servidor con 4401, 4403 y 4404 (no debe reintentar)
+  created[0].onclose({ code: 4401, reason: 'Token inválido.' });
+  assert.equal(authExpiredCount, 1);
+  assert.equal(statuses.at(-1).statusText, 'Sesión expirada');
+
+  for (const nonRetryCode of [4403, 4404]) {
+    const before = created.length;
+    assert.equal(client.connect(1, validJwt), true);
+    assert.equal(created.length, before + 1);
+    created.at(-1).onclose({ code: nonRetryCode, reason: 'Rechazo' });
+    assert.equal(statuses.at(-1).statusText, `Cerrado (${nonRetryCode})`);
+  }
+
+  client.disconnect({ silent: true });
 });

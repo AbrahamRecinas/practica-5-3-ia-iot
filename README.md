@@ -119,7 +119,7 @@ Inspeccionado directamente desde `GET https://grua-abraham.duckdns.org/api/publi
 
 ### En Windows (Desarrollo y pruebas locales)
 
-**Opción rápida (doble clic o consola):** ejecuta [`iniciar-local.bat`](./iniciar-local.bat) desde la raíz del proyecto. El script verifica Python, crea `backend\.venv` e instala dependencias si faltan, genera `backend\.env` desde `.env.example` (avisando si faltan claves), levanta el backend en `127.0.0.1:8001` y el frontend estático en `127.0.0.1:5500` en ventanas separadas y abre `http://127.0.0.1:5500/frontend/` en el navegador.
+**Opción rápida (Windows local o Windows EC2):** ejecuta [`iniciar-local.bat`](./iniciar-local.bat) desde la raíz del proyecto. El script verifica Python, crea `backend\.venv` e instala dependencias si faltan, genera `backend\.env` desde `.env.example` si no existe y levanta únicamente el servicio auxiliar FastAPI en `127.0.0.1:8001` (listo detrás de Caddy HTTPS).
 
 **Opción manual (PowerShell):**
 ```powershell

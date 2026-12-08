@@ -82,6 +82,7 @@ class VoiceControlApp {
       apiBaseUrl: this.config.mainApiBaseUrl,
       onStatusChange: (wsInfo) => this._handleWsStatusChange(wsInfo),
       onEvent: (eventInfo) => this._handleWsEvent(eventInfo),
+      onAuthExpired: (reason) => this._handleSessionExpired(reason),
       onLog: (entry) => this.ui.appendConsole(entry),
     });
 
@@ -400,9 +401,20 @@ class VoiceControlApp {
     const selected = this.vehicles.find((v) => Number(v.id_vehiculo ?? v.id) === newId);
     this.ui.setActiveVehicleHeader(newId, selected?.nombre, selected?.codigo_modelo || selected?.modelo);
     await this._loadVehicleCatalog(newId);
-    if (this.apiClient.isAuthenticated && this.wsClient.isConnected) {
+    if (this.apiClient.isAuthenticated && (this.wsClient.isConnected || this.wsClient.isConnecting)) {
       this._connectWs();
     }
+  }
+
+  _handleSessionExpired(reason) {
+    this.apiClient.clearSession();
+    this.controller.setAuthStatus(false);
+    this.ui.setSessionInfo({
+      authenticated: false,
+      feedback: reason || 'Sesión JWT expirada. Inicia sesión nuevamente.',
+    });
+    this.ui.setStatusPill('wss', { text: 'Sesión expirada', level: 'error' });
+    this.ui.setWsMaskedUrl('Inicia sesión nuevamente para reconectar WSS');
   }
 
   _connectWs() {
@@ -419,14 +431,35 @@ class VoiceControlApp {
 
   _handleWsStatusChange(wsInfo) {
     this.ui.setWsMaskedUrl(wsInfo.maskedUrl || 'Canal WSS inactivo');
+    const level = wsInfo.connected
+      ? 'ok'
+      : wsInfo.authExpired
+        ? 'error'
+        : wsInfo.statusText === 'Conectando...' || String(wsInfo.statusText || '').startsWith('Reintento')
+          ? 'warn'
+          : 'neutral';
     this.ui.setStatusPill('wss', {
       text: wsInfo.statusText || (wsInfo.connected ? 'Conectado' : 'Desconectado'),
-      level: wsInfo.connected ? 'ok' : wsInfo.statusText === 'Conectando...' ? 'warn' : 'neutral',
+      level,
     });
     this.controller.setWsStatus(wsInfo.connected);
   }
 
   _handleWsEvent(eventInfo) {
+    const upperType = String(eventInfo.tipo || '').toUpperCase();
+    if (upperType === 'PONG') {
+      return;
+    }
+
+    if (upperType === 'ESTADO_INICIAL') {
+      this.ui.appendConsole({
+        level: 'info',
+        source: 'WSS',
+        message: 'Estado inicial recibido por canal WSS.',
+      });
+      return;
+    }
+
     const detailParts = [];
     if (eventInfo.codigo !== null) detailParts.push(`cód. ${eventInfo.codigo}`);
     if (eventInfo.nombre) detailParts.push(eventInfo.nombre);
