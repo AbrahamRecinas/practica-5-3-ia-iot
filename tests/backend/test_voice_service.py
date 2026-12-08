@@ -584,3 +584,164 @@ def test_fallback_text_mode_validates_through_same_pipeline() -> None:
     assert body["valido"] is True
     assert body["codigo"] == 3
     assert body["proveedor"] == "groq"
+
+
+# ---------------------------------------------------------------------------
+# 4. Robustez ante frases inversas, indirectas, ambiguas, preguntas y múltiples
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_code", "expected_name"),
+    [
+        ("Haz lo contrario a avanzar", 2, "Retroceder"),
+        ("Lo opuesto a alzar la pala", 6, "Bajar pala"),
+        ("Al revés de girar a la derecha", 4, "Girar izquierda"),
+        ("Está muy oscuro", 9, "Luces"),
+        ("Avisa que vas pasando", 10, "Sonido"),
+        ("Cuidado, vas a chocar", 12, "Detener"),
+        ("Échate para atrás", 2, "Retroceder"),
+    ],
+)
+def test_accepts_valid_inverse_and_indirect_phrases(
+    phrase: str,
+    expected_code: int,
+    expected_name: str,
+) -> None:
+    raw = {
+        "valido": True,
+        "transcripcion": phrase,
+        "codigo": expected_code,
+        "duracion_ms": 700,
+        "motivo_rechazo": None,
+    }
+    res = validate_ai_proposal(raw, catalog=DEFAULT_GRUA_12F_CATALOG, proveedor="gemini", latencia_ms=140)
+    assert res.valido is True
+    assert res.codigo == expected_code
+    assert res.nombre_comando == expected_name
+    assert res.duracion_ms == 700
+    assert res.motivo_rechazo is None
+
+
+@pytest.mark.parametrize(
+    "ambiguous_phrase",
+    [
+        "Gira",
+        "Da vuelta",
+        "Dobla",
+        "Mueve la pala",
+        "Usa el brazo",
+        "Muévete un poco",
+        "Ve en diagonal",
+        "Avanza o retrocede",
+        "Gira a la derecha o a la izquierda",
+        "Tal vez avanza",
+        "Haz algo",
+        "Haz lo contrario a detener",
+        "Lo opuesto a luces",
+        "¿Puedes avanzar?",
+        "Estamos probando el micrófono",
+    ],
+)
+def test_rejects_ambiguous_indecisive_or_question_phrases_even_if_model_says_valid(
+    ambiguous_phrase: str,
+) -> None:
+    raw = {
+        "valido": True,
+        "transcripcion": ambiguous_phrase,
+        "codigo": 1,
+        "duracion_ms": 700,
+    }
+    res = validate_ai_proposal(raw, catalog=DEFAULT_GRUA_12F_CATALOG, proveedor="gemini", latencia_ms=120)
+    assert res.valido is False
+    assert res.codigo is None
+    assert res.duracion_ms == 0
+    assert res.motivo_rechazo
+
+
+@pytest.mark.parametrize(
+    "blocked_phrase",
+    [
+        "No avances",
+        "Mejor no bajes la pala",
+        "Avanza y gira",
+        "Avanza y prende las luces",
+        "Haz lo contrario a avanzar y pita",
+    ],
+)
+def test_rejects_negations_and_compound_orders_including_inverse_plus_action(
+    blocked_phrase: str,
+) -> None:
+    raw = {
+        "valido": True,
+        "transcripcion": blocked_phrase,
+        "codigo": 1,
+        "duracion_ms": 700,
+    }
+    res = validate_ai_proposal(raw, catalog=DEFAULT_GRUA_12F_CATALOG, proveedor="groq", latencia_ms=125)
+    assert res.valido is False
+    assert res.codigo is None
+    assert res.duracion_ms == 0
+    assert res.motivo_rechazo
+
+
+def test_system_prompt_structure_and_zero_temperature_in_both_providers() -> None:
+    prompt = build_system_prompt(DEFAULT_GRUA_12F_CATALOG)
+    assert "REGLA DE ORO FINAL" in prompt
+    assert "Avanzar (1) <-> Retroceder (2)" in prompt
+    assert "Girar derecha (3) <-> Girar izquierda (4)" in prompt
+    assert "Alzar pala (5) <-> Bajar pala (6)" in prompt
+    assert "PROHIBIDO adivinar" in prompt
+    assert "10)" in prompt  # Al menos 10 ejemplos JSON few-shot
+
+    gemini_calls: dict[str, Any] = {}
+
+    class SpyGeminiModels:
+        def generate_content(self, *, model: str, contents: list[Any], config: Any) -> Any:
+            gemini_calls["config"] = config
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "valido": True,
+                        "transcripcion": "Está muy oscuro",
+                        "codigo": 9,
+                        "duracion_ms": 500,
+                        "motivo_rechazo": None,
+                    }
+                )
+            )
+
+    gemini = GeminiVoiceProvider(api_key="k", client=SimpleNamespace(models=SpyGeminiModels()))
+    asyncio.run(
+        gemini.interpret_text(text="Está muy oscuro", system_prompt=prompt, timeout_seconds=5.0)
+    )
+    assert gemini_calls["config"].temperature == 0.0
+
+    groq_calls: dict[str, Any] = {}
+
+    class SpyGroqCompletions:
+        def create(self, *, model: str, messages: list[dict[str, str]], response_format: dict[str, str], temperature: float) -> Any:
+            groq_calls["temperature"] = temperature
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {
+                                    "valido": False,
+                                    "transcripcion": "Gira",
+                                    "codigo": None,
+                                    "duracion_ms": 0,
+                                    "motivo_rechazo": "Falta dirección.",
+                                }
+                            )
+                        )
+                    )
+                ]
+            )
+
+    groq = GroqVoiceProvider(
+        api_key="k",
+        client=SimpleNamespace(audio=SimpleNamespace(), chat=SimpleNamespace(completions=SpyGroqCompletions())),
+    )
+    asyncio.run(groq.interpret_text(text="Gira", system_prompt=prompt, timeout_seconds=5.0))
+    assert groq_calls["temperature"] == 0.0

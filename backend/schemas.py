@@ -199,7 +199,44 @@ _SEQUENTIAL_MULTI_RE = re.compile(
 )
 
 _AMBIGUOUS_RE = re.compile(
-    r"\b(un poco|poquito|muevete|haz algo|por ahi|para alla|para aca|como quieras|cualquier cosa|mas o menos|algo asi)\b",
+    r"\b(un poco|poquito|muevete|haz algo|hazte a un lado|a un lado|por ahi|para alla|para aca|como quieras|cualquier cosa|mas o menos|algo asi)\b",
+    re.IGNORECASE,
+)
+
+_QUESTION_OR_CHITCHAT_START_RE = re.compile(
+    r"^(puedes|podrias|sabes|que hace|que haces|como |cual |hola\b|buenos dias\b|buenas tardes\b|buenas noches\b|estamos probando\b|probando\b)",
+    re.IGNORECASE,
+)
+
+_HESITATION_RE = re.compile(
+    r"\b(quizas|quiza|tal vez|a lo mejor|no se si|si quieres|podria ser|igual y)\b",
+    re.IGNORECASE,
+)
+
+_DISJUNCTION_SPLIT_RE = re.compile(r"\s+\b(?:o|u)\b\s+", re.IGNORECASE)
+_DIRECTION_OR_SENSE_HINT_RE = re.compile(
+    r"\b(derech\w*|izquierd\w*|arriba|abajo|adelante|atras)\b",
+    re.IGNORECASE,
+)
+
+_OPPOSITE_MARKER_RE = re.compile(
+    r"\b(lo contrario|lo opuesto|al reves|inverso|opuesto)\b",
+    re.IGNORECASE,
+)
+_NO_UNIQUE_OPPOSITE_TARGET_RE = re.compile(
+    r"\b(deten\w*|detente|alto|para\b(?!\s+(?:atras|adelante|arriba|abajo|alla|aca)\b)|parar|stop|frena\w*|luces|luz|faros|sonido|claxon|bocina|pita\w*|demo|demostracion|rutina)\b",
+    re.IGNORECASE,
+)
+
+_TURN_VERB_RE = re.compile(
+    r"\b(gira|girar|dobla|doblar|da vuelta|dar vuelta|vuelta|rota|rotar)\b",
+    re.IGNORECASE,
+)
+_LEFT_RIGHT_RE = re.compile(r"\b(derech\w*|izquierd\w*)\b", re.IGNORECASE)
+_PALA_OBJECT_RE = re.compile(r"\b(pala|brazo|carga)\b", re.IGNORECASE)
+_PALA_AMBIGUOUS_VERB_RE = re.compile(r"\b(mueve|mover|usa|usar|acciona|accionar)\b", re.IGNORECASE)
+_PALA_SENSE_VERB_RE = re.compile(
+    r"\b(alza|alzar|sube|subir|eleva|elevar|levanta|levantar|baja|bajar|desciende|descender|suelta|soltar)\b",
     re.IGNORECASE,
 )
 
@@ -222,7 +259,13 @@ _INTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("retroceder", re.compile(r"\b(retrocede|retroceder|atras|reversa)\b", re.IGNORECASE)),
     ("girar_derecha", re.compile(r"\b(gira|girar|vuelta|rota|rotar|derecha)\b", re.IGNORECASE)),
     ("girar_izquierda", re.compile(r"\b(gira|girar|vuelta|rota|rotar|izquierda)\b", re.IGNORECASE)),
-    ("detener", re.compile(r"\b(deten|detener|detente|alto|para|parar|stop|frena|frenar)\b", re.IGNORECASE)),
+    (
+        "detener",
+        re.compile(
+            r"\b(deten\w*|detente|alto|para\b(?!\s+(?:atras|adelante|arriba|abajo|alla|aca|la|el|un|este|ese)\b)|parar|stop|frena\w*)\b",
+            re.IGNORECASE,
+        ),
+    ),
     ("encender", re.compile(r"\b(enciende|encender|prende|prender|encendido)\b", re.IGNORECASE)),
     ("apagar", re.compile(r"\b(apaga|apagar|apagado)\b", re.IGNORECASE)),
 )
@@ -245,6 +288,7 @@ def _detect_clause_intent(clause: str) -> str | None:
             return "diagonal_derecha"
         if re.search(r"\bizquierd", clause):
             return "diagonal_izquierda"
+        return "diagonal_sin_direccion"
     if re.search(r"\b(luces|luz|faros|leds?)\b", clause):
         return "luces"
     if re.search(r"\b(sonido|claxon|bocina|pita|pitar|pitido)\b", clause):
@@ -253,7 +297,7 @@ def _detect_clause_intent(clause: str) -> str | None:
         return "demo"
     if re.search(r"\b(alza|alzar|sube|subir|eleva|elevar|levanta|levantar)\b", clause):
         return "alzar_pala"
-    if re.search(r"\b(baja|bajar|desciende|descender)\b", clause):
+    if re.search(r"\b(baja|bajar|desciende|descender|suelta|soltar)\b", clause):
         return "bajar_pala"
     if re.search(r"\b(avanza|avanzar|adelante)\b", clause):
         return "avanzar"
@@ -263,12 +307,69 @@ def _detect_clause_intent(clause: str) -> str | None:
         return "girar_derecha"
     if re.search(r"\bizquierd", clause):
         return "girar_izquierda"
-    if re.search(r"\b(deten|detener|detente|alto|para|parar|stop|frena|frenar)\b", clause):
+    if _TURN_VERB_RE.search(clause):
+        return "girar_sin_direccion"
+    if re.search(
+        r"\b(deten\w*|detente|alto|para\b(?!\s+(?:atras|adelante|arriba|abajo|alla|aca|la|el|un|este|ese)\b)|parar|stop|frena\w*)\b",
+        clause,
+    ):
         return "detener"
-    if re.search(r"\b(enciende|encender|prende|prender|encendido)\b", clause):
+    if re.search(r"\b(enciende|encender|prende|prender|encendido|arranca)\b", clause):
         return "encender"
     if re.search(r"\b(apaga|apagar|apagado)\b", clause):
         return "apagar"
+    return None
+
+
+def _is_question_or_chitchat(raw_text: str, normalized_text: str) -> str | None:
+    """Rechaza preguntas directas y frases conversacionales o de prueba sin imperativo."""
+    if "?" in raw_text or "¿" in raw_text:
+        return "Instrucción rechazada por ser una pregunta; indica una orden directa del catálogo."
+    if _QUESTION_OR_CHITCHAT_START_RE.search(normalized_text):
+        return "Instrucción rechazada por ser conversacional o interrogativa; indica una orden exacta."
+    return None
+
+
+def _is_hesitation_or_disjunction(normalized_text: str) -> str | None:
+    """Rechaza expresiones de duda/indecisión o disyunciones ('o'/'u') con dos opciones."""
+    if _HESITATION_RE.search(normalized_text):
+        return "Instrucción rechazada por indecisión o duda; indica una orden firme del catálogo."
+
+    parts = [p.strip() for p in _DISJUNCTION_SPLIT_RE.split(normalized_text) if p.strip()]
+    if len(parts) >= 2:
+        option_hits = sum(
+            1
+            for part in parts
+            if _detect_clause_intent(part) is not None or _DIRECTION_OR_SENSE_HINT_RE.search(part)
+        )
+        if option_hits >= 2:
+            return "Instrucción rechazada por disyunción ('o'); elige únicamente una acción."
+    return None
+
+
+def _is_ambiguous_opposite(normalized_text: str) -> str | None:
+    """Rechaza órdenes inversas cuando el comando base no tiene un opuesto único en el catálogo."""
+    if _OPPOSITE_MARKER_RE.search(normalized_text) and _NO_UNIQUE_OPPOSITE_TARGET_RE.search(normalized_text):
+        return "La acción indicada no tiene un comando opuesto único en el catálogo."
+    return None
+
+
+def _is_ambiguous_direction_or_sense(normalized_text: str) -> str | None:
+    """Rechaza instrucciones sin dirección (izquierda/derecha) o sin sentido vertical (subir/bajar)."""
+    if _AMBIGUOUS_RE.search(normalized_text):
+        return "Instrucción ambigua o imprecisa; especifica una acción exacta del catálogo."
+
+    if _TURN_VERB_RE.search(normalized_text) and not _LEFT_RIGHT_RE.search(normalized_text):
+        return "Falta indicar la dirección del giro (derecha o izquierda)."
+
+    if re.search(r"\bdiagonal\b", normalized_text) and not _LEFT_RIGHT_RE.search(normalized_text):
+        return "Falta indicar la dirección de la diagonal (derecha o izquierda)."
+
+    if _PALA_OBJECT_RE.search(normalized_text) and (
+        _PALA_AMBIGUOUS_VERB_RE.search(normalized_text) or not _PALA_SENSE_VERB_RE.search(normalized_text)
+    ):
+        return "Falta indicar si deseas alzar o bajar la pala/brazo."
+
     return None
 
 
@@ -427,10 +528,38 @@ def validate_ai_proposal(
             latencia_ms=safe_latency,
         )
 
-    if _AMBIGUOUS_RE.search(normalized):
+    question_reason = _is_question_or_chitchat(transcripcion, normalized)
+    if question_reason:
         return _reject(
             transcripcion=transcripcion,
-            motivo="Instrucción ambigua o imprecisa; especifica una acción exacta del catálogo.",
+            motivo=question_reason,
+            proveedor=proveedor,
+            latencia_ms=safe_latency,
+        )
+
+    hesitation_reason = _is_hesitation_or_disjunction(normalized)
+    if hesitation_reason:
+        return _reject(
+            transcripcion=transcripcion,
+            motivo=hesitation_reason,
+            proveedor=proveedor,
+            latencia_ms=safe_latency,
+        )
+
+    opposite_reason = _is_ambiguous_opposite(normalized)
+    if opposite_reason:
+        return _reject(
+            transcripcion=transcripcion,
+            motivo=opposite_reason,
+            proveedor=proveedor,
+            latencia_ms=safe_latency,
+        )
+
+    direction_reason = _is_ambiguous_direction_or_sense(normalized)
+    if direction_reason:
+        return _reject(
+            transcripcion=transcripcion,
+            motivo=direction_reason,
             proveedor=proveedor,
             latencia_ms=safe_latency,
         )

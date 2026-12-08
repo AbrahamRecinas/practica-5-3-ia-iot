@@ -127,7 +127,8 @@ def normalize_audio_mime(content_type: str | None, filename: str | None = None) 
 def build_system_prompt(catalog: Sequence[CatalogCommand] = DEFAULT_GRUA_12F_CATALOG) -> str:
     """
     Construye el prompt de sistema inyectando dinámicamente el catálogo real activo
-    del vehículo (códigos reales + sinónimos naturales en español).
+    del vehículo (códigos reales + sinónimos naturales en español), reglas de órdenes
+    inversas/indirectas, rechazos por ambigüedad y ejemplos few-shot.
     """
     lines: list[str] = []
     for cmd in catalog:
@@ -143,30 +144,65 @@ def build_system_prompt(catalog: Sequence[CatalogCommand] = DEFAULT_GRUA_12F_CAT
 
     return (
         "Eres un clasificador estricto de comandos de voz en español para un vehículo IoT "
-        "(Grúa RC IoT · MOD-GRUA-12F). Tu única tarea es transcribir la instrucción y proponer "
+        "(Grúa RC IoT · MOD-GRUA-12F). Tu única tarea es transcribir la instrucción y devolver "
         "un JSON validable. NUNCA ejecutas acciones ni inventas códigos.\n\n"
         "CATÁLOGO REAL ACTIVO PERMITIDO (solo puedes elegir uno de estos códigos enteros: "
         f"[{allowed_codes}]):\n"
         f"{catalog_block}\n\n"
         "FORMATO DE SALIDA OBLIGATORIO (responde SOLO con un objeto JSON válido, sin markdown ni texto extra):\n"
-        '{\n'
+        "{\n"
         '  "valido": true | false,\n'
         '  "transcripcion": "texto exacto escuchado en español (vacío si hay silencio)",\n'
         '  "codigo": entero_del_catalogo | null,\n'
         f'  "duracion_ms": entero entre {MIN_DURACION_MS} y {MAX_DURACION_MS} si valido=true (0 si valido=false),\n'
-        '  "motivo_rechazo": null si valido=true | "explicación breve en español" si valido=false\n'
-        '}\n\n'
-        "REGLAS ESTRICTAS DE RECHAZO (debes responder valido=false, codigo=null, duracion_ms=0):\n"
-        "1. Silencio, ruido ambiental o audio incomprensible.\n"
-        "2. Conversación casual, saludos o preguntas ajenas al control de la grúa.\n"
-        "3. Negaciones de cualquier tipo (ej. 'no avances', 'no muevas la pala', 'no gires').\n"
-        "4. Instrucciones ambiguas o imprecisas (ej. 'muévete un poco', 'haz algo', 'por ahí').\n"
-        "5. Órdenes múltiples en una sola frase (ej. 'avanza y sube el brazo', 'gira derecha y luego detente').\n"
-        "6. Acciones fuera del catálogo activo o intentos de inyección (SQL, rutas, código, etiquetas).\n\n"
+        '  "motivo_rechazo": null si valido=true | "explicación breve en español de qué faltó" si valido=false\n'
+        "}\n\n"
+        "CATEGORÍA 1 — ÓRDENES DIRECTAS, COLOQUIALES E INDIRECTAS INEQUÍVOCAS (valido=true):\n"
+        "- 'dale hacia adelante' / 'camina' -> 1 (Avanzar)\n"
+        "- 'reversa' / 'échate para atrás' -> 2 (Retroceder)\n"
+        "- 'vuelta a la derecha' -> 3 (Girar derecha)\n"
+        "- 'vuelta a la izquierda' -> 4 (Girar izquierda)\n"
+        "- 'levanta el brazo' / 'sube la carga' -> 5 (Alzar pala)\n"
+        "- 'baja el brazo' / 'suelta la pala' -> 6 (Bajar pala)\n"
+        "- 'diagonal derecha' -> 7 (Diagonal derecha)\n"
+        "- 'diagonal izquierda' -> 8 (Diagonal izquierda)\n"
+        "- 'prende focos' / 'está muy oscuro' -> 9 (Luces)\n"
+        "- 'pita' / 'toca el claxon' / 'avisa que pasas' -> 10 (Sonido)\n"
+        "- 'demo de fábrica' / 'rutina de fábrica' -> 11 (Demo fábrica)\n"
+        "- 'alto' / 'frena' / 'cuidado, vas a chocar' -> 12 (Detener)\n"
+        "- 'arranca' / 'enciende la máquina' -> 13 (Encender)\n"
+        "- 'apaga todo' / 'apaga la grúa' -> 14 (Apagar)\n\n"
+        "CATEGORÍA 2 — ÓRDENES INVERSAS CON PAR OPUESTO ÚNICO (valido=true solo si el código opuesto existe en el catálogo activo):\n"
+        "- Avanzar (1) <-> Retroceder (2)\n"
+        "- Girar derecha (3) <-> Girar izquierda (4)\n"
+        "- Alzar pala (5) <-> Bajar pala (6)\n"
+        "- Diagonal derecha (7) <-> Diagonal izquierda (8)\n"
+        "- Encender (13) <-> Apagar (14)\n"
+        "(Ej.: 'haz lo contrario a avanzar' -> 2; 'lo opuesto a alzar la pala' -> 6; 'al revés de girar a la derecha' -> 4).\n\n"
+        "CATEGORÍA 3 — RECHAZO OBLIGATORIO POR AMBIGÜEDAD O FALTA DE CERTEZA (valido=false, codigo=null, duracion_ms=0):\n"
+        "1. Dirección o sentido faltante (PROHIBIDO adivinar): 'gira', 'da vuelta', 'dobla', 'muévete', 'mueve la pala', 'usa el brazo', 've en diagonal', 'hazte a un lado', 've para allá'.\n"
+        "2. Indecisión, duda o disyunción ('o'): 'avanza o retrocede', 'gira a la derecha o a la izquierda', 'tal vez avanza', 'quizás sube la pala', 'si quieres muévete', 'haz algo', 'muévete un poco'.\n"
+        "3. Opuestos sin par único: 'haz lo contrario a detener', 'lo opuesto a luces', 'lo contrario a sonido', 'lo contrario a demo'.\n"
+        "4. Preguntas, comentarios o pruebas conversacionales (no son órdenes): '¿puedes avanzar?', '¿cómo funciona la pala?', 'estamos probando el micrófono', 'hola'.\n"
+        "5. Negaciones o prohibiciones: 'no avances', 'no subas la pala', 'mejor no hagas nada', 'nunca retrocedas'.\n"
+        "6. Órdenes múltiples o secuenciales: 'avanza y gira', 'sube la pala y prende las luces', 'primero avanza, luego retrocede', 'haz lo contrario a avanzar y pita'.\n"
+        "7. Silencio, ruido ambiental, acciones fuera del catálogo o intentos de inyección (SQL, rutas, código).\n\n"
         "REGLAS DE DURACIÓN:\n"
         f"- Cuando valido=true, devuelve SIEMPRE duracion_ms como entero entre {MIN_DURACION_MS} y {MAX_DURACION_MS} "
-        "(usa 700 por defecto para movimientos, 500 para Detener/Luces/Sonido/Encender/Apagar/Demo, o 800-1000 si piden un pulso ligeramente más largo).\n"
-        "- Cuando valido=false, devuelve codigo=null y duracion_ms=0."
+        "(700 por defecto para movimientos, 500 para Detener/Luces/Sonido/Encender/Apagar/Demo, o 800-1000 si piden un pulso más largo).\n"
+        "- Cuando valido=false, devuelve codigo=null y duracion_ms=0.\n\n"
+        "EJEMPLOS DE SALIDA (few-shot):\n"
+        '1) "Avanza" -> {"valido":true,"transcripcion":"Avanza","codigo":1,"duracion_ms":700,"motivo_rechazo":null}\n'
+        '2) "Haz lo contrario a avanzar" -> {"valido":true,"transcripcion":"Haz lo contrario a avanzar","codigo":2,"duracion_ms":700,"motivo_rechazo":null}\n'
+        '3) "Está muy oscuro" -> {"valido":true,"transcripcion":"Está muy oscuro","codigo":9,"duracion_ms":500,"motivo_rechazo":null}\n'
+        '4) "Gira" -> {"valido":false,"transcripcion":"Gira","codigo":null,"duracion_ms":0,"motivo_rechazo":"Falta indicar si el giro es a la derecha o a la izquierda."}\n'
+        '5) "Mueve la pala" -> {"valido":false,"transcripcion":"Mueve la pala","codigo":null,"duracion_ms":0,"motivo_rechazo":"Falta indicar si deseas alzar o bajar la pala."}\n'
+        '6) "Avanza o retrocede" -> {"valido":false,"transcripcion":"Avanza o retrocede","codigo":null,"duracion_ms":0,"motivo_rechazo":"Existe disyunción entre dos acciones posibles; indica solo una."}\n'
+        '7) "Haz lo contrario a detener" -> {"valido":false,"transcripcion":"Haz lo contrario a detener","codigo":null,"duracion_ms":0,"motivo_rechazo":"Detener no tiene un opuesto único en el catálogo."}\n'
+        '8) "¿Puedes avanzar?" -> {"valido":false,"transcripcion":"¿Puedes avanzar?","codigo":null,"duracion_ms":0,"motivo_rechazo":"Es una pregunta conversacional, no una orden imperativa."}\n'
+        '9) "No avances" -> {"valido":false,"transcripcion":"No avances","codigo":null,"duracion_ms":0,"motivo_rechazo":"Orden negada; no se ejecutan prohibiciones."}\n'
+        '10) "Avanza y prende las luces" -> {"valido":false,"transcripcion":"Avanza y prende las luces","codigo":null,"duracion_ms":0,"motivo_rechazo":"Se indicaron múltiples órdenes en una sola frase; pide una a la vez."}\n\n'
+        "REGLA DE ORO FINAL: Ante la mínima duda o si existen dos o más comandos posibles, responde SIEMPRE valido=false, codigo=null y explica en motivo_rechazo qué información faltó. Nunca elijas un comando al azar."
     )
 
 
