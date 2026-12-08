@@ -13,7 +13,7 @@ flowchart LR
     U["Operador (Móvil / Desktop)<br/>GitHub Pages HTTPS"] -->|"1. Audio <= 8 s / 2 MB<br/>POST /voice/interpret<br/>Bearer JWT"| CADDY["Caddy HTTPS<br/>grua-abraham.duckdns.org"]
     CADDY -->|"/voice/*"| VAPI["Servicio Auxiliar FastAPI<br/>127.0.0.1:8001 (RAM, sin disco)"]
     VAPI -->|"Valida JWT<br/>GET /api/auth/me"| MAINAPI["21 APIs Existentes (NO modificadas)<br/>127.0.0.1:8000"]
-    VAPI -->|"Audio -> JSON"| GEM["Google Gemini<br/>gemini-2.5-flash"]
+    VAPI -->|"Audio -> JSON"| GEM["Google Gemini<br/>gemini-3.5-flash-lite"]
     VAPI -->|"STT + JSON"| GROQ["Groq<br/>whisper-large-v3-turbo +<br/>llama-3.3-70b-versatile"]
     U -->|"2. Confirmación explícita<br/>POST /api/vehiculos/1/movimiento<br/>o 12 DETENER directo"| CADDY
     CADDY -->|"/api/* y /ws/vehiculo/*"| MAINAPI
@@ -98,7 +98,7 @@ Inspeccionado directamente desde `GET https://grua-abraham.duckdns.org/api/publi
 
 ## 4. Cómo Obtener Claves Gratuitas (Sin Activar Facturación)
 
-### Opción A: Google AI Studio (Gemini · `gemini-2.5-flash`)
+### Opción A: Google AI Studio (Gemini · `gemini-3.5-flash-lite`)
 1. Ingresa a [Google AI Studio](https://aistudio.google.com/) con tu cuenta de Google.
 2. En el menú izquierdo abre **Get API key** → **Create API key**.
 3. Selecciona crear la clave en un proyecto nuevo o existente del **nivel gratuito (Free tier)** — **NO vincules tarjeta ni actives Cloud Billing**.

@@ -215,7 +215,7 @@ def test_gemini_provider_with_mock_client() -> None:
             )
 
     fake_client = SimpleNamespace(models=FakeModels())
-    provider = GeminiVoiceProvider(api_key="test-key", model="gemini-2.5-flash", client=fake_client)
+    provider = GeminiVoiceProvider(api_key="test-key", model="gemini-3.5-flash-lite", client=fake_client)
     prompt = build_system_prompt(DEFAULT_GRUA_12F_CATALOG)
 
     result = asyncio.run(
@@ -229,8 +229,50 @@ def test_gemini_provider_with_mock_client() -> None:
     )
     assert result["valido"] is True
     assert result["codigo"] == 5
-    assert captured["model"] == "gemini-2.5-flash"
+    assert captured["model"] == "gemini-3.5-flash-lite"
     assert len(captured["contents"]) == 2
+
+
+def test_gemini_provider_falls_back_on_404_deprecated_model() -> None:
+    models_called: list[str] = []
+
+    class DeprecatedThenFallbackModels:
+        def generate_content(self, *, model: str, contents: list[Any], config: Any) -> Any:
+            models_called.append(model)
+            if model == "gemini-2.5-flash":
+                raise RuntimeError(
+                    "404 NOT_FOUND. This model models/gemini-2.5-flash is no longer available to new users."
+                )
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "valido": True,
+                        "transcripcion": "Avanza",
+                        "codigo": 1,
+                        "duracion_ms": 700,
+                        "motivo_rechazo": None,
+                    }
+                )
+            )
+
+    provider = GeminiVoiceProvider(
+        api_key="test-key",
+        model="gemini-2.5-flash",
+        client=SimpleNamespace(models=DeprecatedThenFallbackModels()),
+    )
+    result = asyncio.run(
+        provider.interpret_audio(
+            audio_bytes=b"FAKE_WEBM_BYTES",
+            mime_type="audio/webm",
+            safe_filename="comando_voz.webm",
+            system_prompt="prompt",
+            timeout_seconds=5.0,
+        )
+    )
+    assert result["valido"] is True
+    assert result["codigo"] == 1
+    assert models_called == ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
+    assert provider.model == "gemini-3.5-flash-lite"
 
 
 def test_gemini_provider_maps_429_without_billing_suggestion() -> None:
@@ -401,7 +443,7 @@ def _make_test_client(
 
     settings = Settings(
         gemini_api_key="stub",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-3.5-flash-lite",
         groq_api_key="stub",
         groq_stt_model="whisper-large-v3-turbo",
         groq_chat_model="llama-3.3-70b-versatile",

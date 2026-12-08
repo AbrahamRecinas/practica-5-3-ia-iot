@@ -205,6 +205,34 @@ def _is_quota_or_rate_limit_error(exc: Exception) -> bool:
     )
 
 
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+
+def _is_model_not_found_error(exc: Exception) -> bool:
+    """Detecta errores HTTP 404 / modelo deprecado o no disponible en Gemini."""
+    status_code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if status_code == 404:
+        return True
+    response = getattr(exc, "response", None)
+    if response is not None and getattr(response, "status_code", None) == 404:
+        return True
+    text = f"{type(exc).__name__} {exc}".lower()
+    return any(
+        token in text
+        for token in ("404", "not_found", "not found", "no longer available", "is not supported for generatecontent")
+    )
+
+
+def _summarize_provider_error(exc: Exception, max_len: int = 240) -> str:
+    """Extrae un mensaje breve y legible del error del SDK sin volcar objetos extensos."""
+    raw_msg = getattr(exc, "message", None)
+    text = str(raw_msg if raw_msg else exc).strip()
+    text = re.sub(r"\s+", " ", text)
+    if len(text) > max_len:
+        return f"{text[:max_len - 3]}..."
+    return text
+
+
 class VoiceAIProvider(ABC):
     """Contrato abstracto para proveedores de interpretación de voz a propuesta JSON."""
 
@@ -247,11 +275,11 @@ class GeminiVoiceProvider(VoiceAIProvider):
         self,
         *,
         api_key: str,
-        model: str = "gemini-2.5-flash",
+        model: str = DEFAULT_GEMINI_MODEL,
         client: Any | None = None,
     ) -> None:
         self._api_key = (api_key or "").strip()
-        self.model = model
+        self.model = model or DEFAULT_GEMINI_MODEL
         self._client = client
 
     @property
@@ -271,51 +299,68 @@ class GeminiVoiceProvider(VoiceAIProvider):
             self._client = genai.Client(api_key=self._api_key)
         return self._client, types
 
-    def _sync_interpret_audio(self, audio_bytes: bytes, mime_type: str, system_prompt: str) -> dict[str, Any]:
-        client, types = self._get_client_and_types()
+    def _call_generate_content(self, client: Any, types: Any, contents: list[Any]) -> dict[str, Any]:
+        config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.0,
+        )
         try:
             response = client.models.generate_content(
                 model=self.model,
-                contents=[
-                    system_prompt,
-                    types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
-                ],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.0,
-                ),
+                contents=contents,
+                config=config,
             )
         except ProviderError:
             raise
         except Exception as exc:
             if _is_quota_or_rate_limit_error(exc):
                 raise ProviderQuotaError(self.name) from exc
-            raise ProviderError(f"Error al consultar Gemini: {exc}", status_code=502) from exc
+            if _is_model_not_found_error(exc) and self.model != DEFAULT_GEMINI_MODEL:
+                try:
+                    response = client.models.generate_content(
+                        model=DEFAULT_GEMINI_MODEL,
+                        contents=contents,
+                        config=config,
+                    )
+                    self.model = DEFAULT_GEMINI_MODEL
+                except ProviderError:
+                    raise
+                except Exception as fallback_exc:
+                    if _is_quota_or_rate_limit_error(fallback_exc):
+                        raise ProviderQuotaError(self.name) from fallback_exc
+                    raise ProviderError(
+                        f"Error al consultar Gemini ({DEFAULT_GEMINI_MODEL}): {_summarize_provider_error(fallback_exc)}",
+                        status_code=502,
+                    ) from fallback_exc
+            else:
+                raise ProviderError(
+                    f"Error al consultar Gemini ({self.model}): {_summarize_provider_error(exc)}",
+                    status_code=502,
+                ) from exc
 
         return _extract_json_object(getattr(response, "text", "") or "", self.name)
+
+    def _sync_interpret_audio(self, audio_bytes: bytes, mime_type: str, system_prompt: str) -> dict[str, Any]:
+        client, types = self._get_client_and_types()
+        return self._call_generate_content(
+            client,
+            types,
+            [
+                system_prompt,
+                types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+            ],
+        )
 
     def _sync_interpret_text(self, text: str, system_prompt: str) -> dict[str, Any]:
         client, types = self._get_client_and_types()
-        try:
-            response = client.models.generate_content(
-                model=self.model,
-                contents=[
-                    system_prompt,
-                    f"Instrucción recibida (modo texto de prueba): {text}",
-                ],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.0,
-                ),
-            )
-        except ProviderError:
-            raise
-        except Exception as exc:
-            if _is_quota_or_rate_limit_error(exc):
-                raise ProviderQuotaError(self.name) from exc
-            raise ProviderError(f"Error al consultar Gemini: {exc}", status_code=502) from exc
-
-        return _extract_json_object(getattr(response, "text", "") or "", self.name)
+        return self._call_generate_content(
+            client,
+            types,
+            [
+                system_prompt,
+                f"Instrucción recibida (modo texto de prueba): {text}",
+            ],
+        )
 
     async def interpret_audio(
         self,

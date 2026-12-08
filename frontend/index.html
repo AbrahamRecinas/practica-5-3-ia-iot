@@ -111,9 +111,9 @@
 
           <!-- Visualizador de onda + temporizador -->
           <div class="wave-shell mb-3">
-            <div class="d-flex justify-content-between align-items-center mb-1">
-              <small class="text-secondary" id="audioStatusLabel">Micrófono en espera</small>
-              <span class="timer-readout" id="recordTimerText">0.0s / 8.0s</span>
+            <div class="d-flex justify-content-between align-items-center gap-2 mb-1">
+              <small class="text-secondary text-truncate flex-grow-1 audio-status-label" id="audioStatusLabel">Micrófono en espera</small>
+              <span class="timer-readout flex-shrink-0" id="recordTimerText">0.0s / 8.0s</span>
             </div>
             <canvas id="waveformCanvas" aria-label="Visualizador de onda de audio en tiempo real"></canvas>
             <div class="progress mt-2" style="height: 5px;" aria-hidden="true">
