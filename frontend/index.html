@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="es" data-bs-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Práctica 5.3 IA para IoT: Control por voz con Gemini y Groq, confirmación explícita, REST y WSS en AWS.">
+  <title>Práctica 5.3 · Control por Voz IA para IoT</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link
+    href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+    rel="stylesheet"
+    integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
+    crossorigin="anonymous"
+  >
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body class="d-flex flex-column">
+  <!-- Cabecera compacta mobile-first -->
+  <header class="app-header py-2">
+    <div class="container-lg px-3">
+      <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
+        <div class="d-flex align-items-center gap-2">
+          <img src="./favicon.svg" alt="" width="28" height="28" class="rounded">
+          <div>
+            <h1 class="brand-title mb-0">Voz IA · Grúa RC IoT</h1>
+            <div class="brand-subtitle" id="activeVehicleHeader">Unidad #1 · Grúa RC IoT (MOD-GRUA-12F)</div>
+          </div>
+        </div>
+
+        <div class="d-flex align-items-center gap-2">
+          <!-- Selector de modo: LOCAL predeterminado / REAL -->
+          <div class="btn-group mode-toggle-group" role="group" aria-label="Modo de operación">
+            <button type="button" class="btn btn-outline-info active" id="btnModeLocal" aria-pressed="true">LOCAL</button>
+            <button type="button" class="btn btn-outline-warning" id="btnModeReal" aria-pressed="false">REAL</button>
+          </div>
+
+          <button
+            type="button"
+            class="btn btn-sm btn-outline-light fw-semibold"
+            data-bs-toggle="offcanvas"
+            data-bs-target="#controlPanelOffcanvas"
+            aria-controls="controlPanelOffcanvas"
+            id="btnOpenPanel"
+          >
+            Panel
+          </button>
+        </div>
+      </div>
+
+      <!-- Pastillas independientes: IA, API AWS, WSS, RDS -->
+      <div class="status-strip mt-2" aria-label="Indicadores de estado de servicios">
+        <span class="status-pill" id="pillIa" data-level="neutral" title="Servicio auxiliar FastAPI de voz">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>IA:</span>
+          <span id="pillIaText">Verificando...</span>
+        </span>
+        <span class="status-pill" id="pillApi" data-level="neutral" title="21 APIs REST en AWS">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>API AWS:</span>
+          <span id="pillApiText">Verificando...</span>
+        </span>
+        <span class="status-pill" id="pillWss" data-level="neutral" title="WebSocket Operador WSS">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>WSS:</span>
+          <span id="pillWssText">Desconectado</span>
+        </span>
+        <span class="status-pill" id="pillRds" data-level="neutral" title="Base de datos Amazon RDS">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>RDS:</span>
+          <span id="pillRdsText">Sin verificar</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Contenido principal compacto (sin scroll infinito en teléfono) -->
+  <main class="container-lg px-3 py-3 flex-grow-1">
+    <!-- Aviso visible de privacidad -->
+    <section class="privacy-banner px-3 py-2 mb-3" aria-label="Aviso de privacidad de audio">
+      <strong>Privacidad:</strong> El audio grabado se envía únicamente al proveedor de IA seleccionado
+      (<strong>Gemini</strong> o <strong>Groq</strong>) durante tu grabación explícita (máx. 8 s / 2 MB);
+      no se guarda en disco ni se comparte con terceros. La IA solo genera una propuesta y <strong>nunca ejecuta sin tu confirmación</strong>.
+    </section>
+
+    <div class="row g-3">
+      <!-- Columna izquierda: Captura de voz + Paro directo -->
+      <div class="col-12 col-lg-6 d-flex flex-column gap-3">
+        <section class="iot-card p-3" aria-labelledby="voiceCaptureHeading">
+          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+            <div>
+              <h2 class="h6 mb-0 fw-bold" id="voiceCaptureHeading">Captura de comando por voz</h2>
+              <small class="text-secondary" id="modeHintText">Modo LOCAL activo: simulación segura sin POST real.</small>
+            </div>
+            <span class="fsm-badge" id="fsmStateBadge" data-state="DESARMADO" role="status" aria-live="polite">
+              DESARMADO
+            </span>
+          </div>
+
+          <!-- Selector de proveedor IA -->
+          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+            <span class="small text-secondary fw-semibold">Proveedor IA:</span>
+            <div class="btn-group provider-toggle-group" role="group" aria-label="Proveedor de IA">
+              <button type="button" class="btn btn-outline-primary active" id="btnProviderGemini" aria-pressed="true">
+                Gemini
+              </button>
+              <button type="button" class="btn btn-outline-primary" id="btnProviderGroq" aria-pressed="false">
+                Groq
+              </button>
+            </div>
+          </div>
+
+          <!-- Visualizador de onda + temporizador -->
+          <div class="wave-shell mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <small class="text-secondary" id="audioStatusLabel">Micrófono en espera</small>
+              <span class="timer-readout" id="recordTimerText">0.0s / 8.0s</span>
+            </div>
+            <canvas id="waveformCanvas" aria-label="Visualizador de onda de audio en tiempo real"></canvas>
+            <div class="progress mt-2" style="height: 5px;" aria-hidden="true">
+              <div class="progress-bar bg-info" id="recordProgressBar" style="width: 0%;"></div>
+            </div>
+          </div>
+
+          <!-- Controles de grabación -->
+          <div class="row g-2 mb-2">
+            <div class="col-12 col-sm-5">
+              <button type="button" class="btn btn-info fw-bold w-100 py-2" id="btnRecord">
+                Grabar voz
+              </button>
+            </div>
+            <div class="col-6 col-sm-4">
+              <button type="button" class="btn btn-success fw-bold w-100 py-2" id="btnFinishRecord" disabled>
+                Finalizar
+              </button>
+            </div>
+            <div class="col-6 col-sm-3">
+              <button type="button" class="btn btn-outline-secondary fw-semibold w-100 py-2" id="btnCancelRecord" disabled>
+                Cancelar
+              </button>
+            </div>
+          </div>
+
+          <!-- Respaldo controlado sin micrófono -->
+          <div class="mt-2">
+            <button
+              type="button"
+              class="btn btn-link btn-sm text-secondary p-0 text-decoration-none"
+              id="btnToggleTextFallback"
+              aria-expanded="false"
+              aria-controls="textFallbackBox"
+            >
+              ¿Sin micrófono o permiso denegado? Abrir modo texto de prueba
+            </button>
+            <div id="textFallbackBox" class="mt-2 p-2 rounded border border-secondary-subtle d-none">
+              <div class="d-flex justify-content-between align-items-center mb-1">
+                <span class="badge text-bg-warning">Modo texto de prueba — sin micrófono</span>
+                <small class="text-secondary">Usa el mismo validador IA</small>
+              </div>
+              <form id="textFallbackForm" class="input-group input-group-sm">
+                <label for="fallbackTextInput" class="visually-hidden">Instrucción en español de prueba</label>
+                <input
+                  type="text"
+                  id="fallbackTextInput"
+                  class="form-control"
+                  maxlength="240"
+                  placeholder="Ej. Avanza / Sube la pala / Enciende luces"
+                  autocomplete="off"
+                >
+                <button type="submit" class="btn btn-warning fw-semibold" id="btnSendFallbackText">
+                  Interpretar
+                </button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- Botón directo DETENER (12) sin IA -->
+        <section aria-label="Paro prioritario de emergencia">
+          <button type="button" class="btn btn-stop-direct w-100" id="btnStopDirect">
+            DETENER (12) · PARO DIRECTO SIN IA
+          </button>
+          <div class="text-center mt-1">
+            <small class="text-secondary">Atajo de teclado: <kbd>Espacio</kbd> o <kbd>Esc</kbd> (cancela grabación/propuesta y envía código 12)</small>
+          </div>
+        </section>
+      </div>
+
+      <!-- Columna derecha: Tarjeta de propuesta JSON + Confirmación + Cinta 4 etapas -->
+      <div class="col-12 col-lg-6 d-flex flex-column gap-3">
+        <section class="iot-card p-3" aria-labelledby="proposalHeading">
+          <div class="d-flex justify-content-between align-items-center gap-2 mb-2">
+            <h2 class="h6 mb-0 fw-bold" id="proposalHeading">Propuesta de IA y confirmación</h2>
+            <small class="text-secondary" id="proposalMetaText">Sin propuesta activa</small>
+          </div>
+
+          <div class="proposal-highlight mb-2" id="proposalSummaryBox" data-valid="neutral">
+            <div class="small text-secondary mb-1">Transcripción escuchada</div>
+            <div class="fw-semibold mb-2" id="proposalTranscriptText">—</div>
+
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+              <div>
+                <span class="small text-secondary d-block">Acción propuesta (código real)</span>
+                <span class="fs-6 fw-bold" id="proposalCommandText">Esperando instrucción...</span>
+              </div>
+              <div class="text-end">
+                <span class="small text-secondary d-block">Pulso acotado</span>
+                <span class="badge text-bg-secondary" id="proposalDurationBadge">—</span>
+              </div>
+            </div>
+
+            <div class="small text-danger mt-2 d-none" id="proposalRejectionText" role="alert"></div>
+          </div>
+
+          <!-- Botones explícitos de confirmación / cancelación -->
+          <div class="row g-2 mb-3">
+            <div class="col-7">
+              <button type="button" class="btn btn-success fw-bold w-100 py-2" id="btnConfirmProposal" disabled>
+                Confirmar y ejecutar
+              </button>
+            </div>
+            <div class="col-5">
+              <button type="button" class="btn btn-outline-danger fw-semibold w-100 py-2" id="btnCancelProposal" disabled>
+                Cancelar
+              </button>
+            </div>
+          </div>
+
+          <!-- JSON validado legible -->
+          <div>
+            <div class="small text-secondary fw-semibold mb-1">JSON validado (doble verificación)</div>
+            <pre class="json-preview" id="proposalJsonPre">{
+  "estado": "esperando_audio"
+}</pre>
+          </div>
+        </section>
+
+        <!-- Cinta de 4 etapas -->
+        <section class="iot-card p-3" aria-labelledby="pipelineHeading">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <h2 class="h6 mb-0 fw-bold" id="pipelineHeading">Trazabilidad en 4 etapas</h2>
+            <small class="text-secondary" id="lastLatencyText">Latencia: —</small>
+          </div>
+
+          <div class="stage-ribbon mb-2">
+            <div class="stage-item" id="stage1" data-stage="idle">
+              <span class="stage-label">1. Transcripción</span>
+              <span class="stage-detail" id="stage1Text">Pendiente</span>
+            </div>
+            <div class="stage-item" id="stage2" data-stage="idle">
+              <span class="stage-label">2. Propuesta IA</span>
+              <span class="stage-detail" id="stage2Text">Pendiente</span>
+            </div>
+            <div class="stage-item" id="stage3" data-stage="idle">
+              <span class="stage-label">3. HTTP aceptado</span>
+              <span class="stage-detail" id="stage3Text">Sin envío</span>
+            </div>
+            <div class="stage-item" id="stage4" data-stage="idle">
+              <span class="stage-label">4. Evento WSS</span>
+              <span class="stage-detail" id="stage4Text">Sin evento</span>
+            </div>
+          </div>
+
+          <p class="small text-secondary mb-0">
+            <strong>Aclaración:</strong> «HTTP aceptado» y «Evento WSS» confirman validación y difusión en nube;
+            <strong>no implican movimiento físico</strong> mientras el hardware ESP8266 permanezca desconectado.
+          </p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- Panel deslizable Offcanvas: Conexión/Sesión, Vehículo, Catálogo y Consola -->
+  <aside
+    class="offcanvas offcanvas-end offcanvas-dark-iot"
+    tabindex="-1"
+    id="controlPanelOffcanvas"
+    aria-labelledby="offcanvasTitle"
+    style="--bs-offcanvas-width: min(440px, 95vw);"
+  >
+    <div class="offcanvas-header border-bottom border-secondary-subtle">
+      <h2 class="offcanvas-title h6 fw-bold" id="offcanvasTitle">Panel técnico · Sesión, Catálogo y Consola</h2>
+      <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas" aria-label="Cerrar panel"></button>
+    </div>
+
+    <div class="offcanvas-body d-flex flex-column gap-3">
+      <!-- Pestañas internas compactas -->
+      <ul class="nav nav-pills nav-fill small" id="panelTabs" role="tablist">
+        <li class="nav-item" role="presentation">
+          <button class="nav-link active py-1" id="tab-conn-btn" data-bs-toggle="pill" data-bs-target="#tab-conn" type="button" role="tab">
+            Conexión
+          </button>
+        </li>
+        <li class="nav-item" role="presentation">
+          <button class="nav-link py-1" id="tab-cat-btn" data-bs-toggle="pill" data-bs-target="#tab-cat" type="button" role="tab">
+            Catálogo
+          </button>
+        </li>
+        <li class="nav-item" role="presentation">
+          <button class="nav-link py-1" id="tab-console-btn" data-bs-toggle="pill" data-bs-target="#tab-console" type="button" role="tab">
+            Consola
+          </button>
+        </li>
+      </ul>
+
+      <div class="tab-content flex-grow-1">
+        <!-- Tab 1: Conexión / Sesión / Vehículo -->
+        <div class="tab-pane fade show active" id="tab-conn" role="tabpanel" aria-labelledby="tab-conn-btn">
+          <div class="p-2 rounded border border-secondary-subtle mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <strong class="small">Sesión JWT (API AWS)</strong>
+              <span class="badge text-bg-secondary" id="sessionStatusBadge">Sin sesión</span>
+            </div>
+
+            <form id="loginForm" class="d-flex flex-column gap-2">
+              <div>
+                <label for="loginEmail" class="form-label small mb-1">Correo</label>
+                <input type="email" id="loginEmail" class="form-control form-control-sm" placeholder="operador@ejemplo.com" required autocomplete="username">
+              </div>
+              <div>
+                <label for="loginPassword" class="form-label small mb-1">Contraseña</label>
+                <input type="password" id="loginPassword" class="form-control form-control-sm" required autocomplete="current-password">
+              </div>
+              <div class="d-flex gap-2">
+                <button type="submit" class="btn btn-sm btn-info fw-semibold flex-grow-1" id="btnLoginSubmit">
+                  Iniciar sesión
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger" id="btnLogout" disabled>
+                  Cerrar sesión
+                </button>
+              </div>
+              <div class="small text-secondary" id="loginFeedbackText"></div>
+            </form>
+          </div>
+
+          <!-- Selector de vehículo + WSS -->
+          <div class="p-2 rounded border border-secondary-subtle mb-3">
+            <label for="vehicleSelect" class="form-label small fw-bold mb-1">Vehículo activo</label>
+            <select id="vehicleSelect" class="form-select form-select-sm mb-2">
+              <option value="1">#1 · Grúa RC IoT (MOD-GRUA-12F)</option>
+            </select>
+            <div class="d-flex gap-2">
+              <button type="button" class="btn btn-sm btn-outline-success flex-grow-1" id="btnWsConnect">
+                Conectar WSS
+              </button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="btnWsDisconnect">
+                Desconectar
+              </button>
+            </div>
+            <div class="small text-secondary mt-1 text-truncate" id="wsMaskedUrlText">Canal WSS inactivo</div>
+          </div>
+
+          <!-- Configuración URL servicio auxiliar IA -->
+          <div class="p-2 rounded border border-secondary-subtle">
+            <label for="voiceApiUrlInput" class="form-label small fw-bold mb-1">URL Servicio Auxiliar IA</label>
+            <input type="url" id="voiceApiUrlInput" class="form-control form-control-sm mb-2" placeholder="https://grua-abraham.duckdns.org/voice">
+            <div class="d-flex flex-wrap gap-2 mb-2">
+              <button type="button" class="btn btn-sm btn-outline-info" id="btnPresetLocalVoice">Local (127.0.0.1:8001)</button>
+              <button type="button" class="btn btn-sm btn-outline-info" id="btnPresetProdVoice">AWS HTTPS (/voice)</button>
+            </div>
+            <div class="d-flex gap-2">
+              <button type="button" class="btn btn-sm btn-primary flex-grow-1" id="btnSaveVoiceUrl">Guardar URL IA</button>
+              <button type="button" class="btn btn-sm btn-outline-light" id="btnRefreshHealth">Verificar salud</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Catálogo real y frases en español -->
+        <div class="tab-pane fade" id="tab-cat" role="tabpanel" aria-labelledby="tab-cat-btn">
+          <p class="small text-secondary mb-2">
+            Códigos reales activos del vehículo seleccionado. Usa una sola instrucción clara por grabación.
+          </p>
+          <div class="table-responsive">
+            <table class="table table-sm table-dark catalog-table mb-0">
+              <thead>
+                <tr>
+                  <th scope="col">Cód.</th>
+                  <th scope="col">Acción real</th>
+                  <th scope="col">Frase sugerida</th>
+                </tr>
+              </thead>
+              <tbody id="catalogTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Tab 3: Consola de trazabilidad -->
+        <div class="tab-pane fade" id="tab-console" role="tabpanel" aria-labelledby="tab-console-btn">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <span class="small text-secondary">Hora · Origen · Latencia · evento_id</span>
+            <button type="button" class="btn btn-sm btn-outline-secondary py-0" id="btnClearConsole">Limpiar</button>
+          </div>
+          <div class="console-list" id="consoleOutput" role="log" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Pie de página -->
+  <footer class="app-footer py-2 mt-auto">
+    <div class="container-lg px-3 text-center">
+      Desarrollado por Abraham Falcon Recinas · Práctica 5.3 IA para IoT · 2026
+    </div>
+  </footer>
+
+  <script
+    src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"
+    integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz"
+    crossorigin="anonymous"
+  ></script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
