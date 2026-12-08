@@ -77,9 +77,10 @@
   <main class="container-lg px-3 py-3 flex-grow-1">
     <!-- Aviso visible de privacidad -->
     <section class="privacy-banner px-3 py-2 mb-3" aria-label="Aviso de privacidad de audio">
-      <strong>Privacidad:</strong> El audio grabado se envía únicamente al proveedor de IA seleccionado
+      <strong>Privacidad y seguridad:</strong> El audio grabado se envía únicamente al proveedor de IA seleccionado
       (<strong>Gemini</strong> o <strong>Groq</strong>) durante tu grabación explícita (máx. 8 s / 2 MB);
-      no se guarda en disco ni se comparte con terceros. La IA solo genera una propuesta y <strong>nunca ejecuta sin tu confirmación</strong>.
+      no se guarda en disco ni se comparte con terceros. Solo las órdenes inequívocas del catálogo se ejecutan
+      automáticamente si «Ejecución automática» está activo (las frases ambiguas o inválidas se bloquean sin disparo) y el movimiento continúa hasta decir <strong>«Detener»</strong> o pulsar <strong>DETENER (12)</strong>.
     </section>
 
     <div class="row g-3">
@@ -106,6 +107,18 @@
               <button type="button" class="btn btn-outline-primary" id="btnProviderGroq" aria-pressed="false">
                 Groq
               </button>
+            </div>
+          </div>
+
+          <!-- Opciones de ejecución automática y movimiento continuo -->
+          <div class="d-flex align-items-center justify-content-between gap-3 flex-wrap mb-2 px-2 py-1 rounded border border-secondary-subtle">
+            <div class="form-check form-switch mb-0">
+              <input class="form-check-input" type="checkbox" role="switch" id="chkAutoExecute" checked>
+              <label class="form-check-label small fw-semibold" for="chkAutoExecute">Ejecución automática</label>
+            </div>
+            <div class="form-check form-switch mb-0">
+              <input class="form-check-input" type="checkbox" role="switch" id="chkContinuousMode" checked>
+              <label class="form-check-label small fw-semibold" for="chkContinuousMode">Movimiento continuo (hasta DETENER)</label>
             </div>
           </div>
 

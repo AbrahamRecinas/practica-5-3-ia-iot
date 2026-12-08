@@ -401,3 +401,173 @@ test('OperatorWsClient: 1 solo argumento en new WebSocket, idempotencia en CONNE
 
   client.disconnect({ silent: true });
 });
+
+test('Modo continuo: Avanza (1) sigue activo sin auto-stop hasta recibir Detener (12) por voz', async () => {
+  const executed = [];
+  const timers = createFakeTimers();
+
+  const controller = new VoiceCommandController({
+    catalog: REAL_MOD_GRUA_12F_CATALOG,
+    mode: MODES.LOCAL,
+    continuousMode: true,
+    autoExecute: true,
+    executeCommand: async (cmd) => {
+      executed.push(cmd);
+      return { ok: true };
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+
+  // 1. Grabar e interpretar "Avanza" -> ejecuta sin timer auto-stop y queda CONFIRMADO
+  assert.equal(controller.beginRecording().ok, true);
+  assert.equal(controller.beginInterpreting().ok, true);
+  const advanceProp = controller.receiveProposal({
+    valido: true,
+    transcripcion: 'Avanza',
+    codigo: 1,
+    duracion_ms: 700,
+    proveedor: 'gemini',
+  });
+  assert.equal(advanceProp.accepted, true);
+
+  const execAdvance = await controller.confirmProposal(advanceProp.proposal.proposalId);
+  assert.equal(execAdvance.ok, true);
+  assert.equal(execAdvance.autoStopScheduled, false);
+  assert.equal(execAdvance.continuous, true);
+  assert.equal(timers.pendingCount, 0);
+  assert.equal(controller.state, CONTROLLER_STATES.CONFIRMADO);
+  assert.equal(controller.activeMovement?.codigo, 1);
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].codigoFisico, 1);
+
+  // 2. Mientras avanza continuamente, puede grabar "Detener" por voz -> detiene y pasa a DESARMADO
+  assert.equal(controller.beginRecording().ok, true);
+  assert.equal(controller.beginInterpreting().ok, true);
+  const stopProp = controller.receiveProposal({
+    valido: true,
+    transcripcion: 'Detener',
+    codigo: 12,
+    duracion_ms: 500,
+    proveedor: 'gemini',
+  });
+  assert.equal(stopProp.accepted, true);
+
+  const execStop = await controller.confirmProposal(stopProp.proposal.proposalId);
+  assert.equal(execStop.ok, true);
+  assert.equal(execStop.continuous, false);
+  assert.equal(controller.state, CONTROLLER_STATES.DESARMADO);
+  assert.equal(controller.activeMovement, null);
+  assert.equal(executed.length, 2);
+  assert.equal(executed[1].codigoFisico, 12);
+  assert.equal(executed[1].esEmergencia, true);
+});
+
+test('Modo continuo: permite cambiar de movimiento (1 -> 2) y mantiene CONFIRMADO ante rechazo ambiguo', async () => {
+  const executed = [];
+  const controller = new VoiceCommandController({
+    catalog: REAL_MOD_GRUA_12F_CATALOG,
+    mode: MODES.LOCAL,
+    continuousMode: true,
+    autoExecute: true,
+    executeCommand: async (cmd) => {
+      executed.push(cmd);
+      return { ok: true };
+    },
+  });
+
+  controller.beginRecording();
+  controller.beginInterpreting();
+  const p1 = controller.receiveProposal({
+    valido: true,
+    transcripcion: 'Avanza',
+    codigo: 1,
+    duracion_ms: 700,
+    proveedor: 'groq',
+  });
+  await controller.confirmProposal(p1.proposal.proposalId);
+  assert.equal(controller.activeMovement?.codigo, 1);
+
+  // Frase ambigua mientras avanza: rechaza sin disparo y mantiene CONFIRMADO con Avanza activo
+  assert.equal(controller.beginRecording().ok, true);
+  assert.equal(controller.beginInterpreting().ok, true);
+  const rejected = controller.receiveProposal({
+    valido: false,
+    transcripcion: 'Gira',
+    codigo: null,
+    duracion_ms: 0,
+    motivo_rechazo: 'Falta dirección',
+  });
+  assert.equal(rejected.accepted, false);
+  assert.equal(controller.state, CONTROLLER_STATES.CONFIRMADO);
+  assert.equal(controller.activeMovement?.codigo, 1);
+  assert.equal(executed.length, 1);
+
+  // Cambio directo de movimiento continuo: 1 Avanzar -> 2 Retroceder
+  assert.equal(controller.beginRecording().ok, true);
+  assert.equal(controller.beginInterpreting().ok, true);
+  const p2 = controller.receiveProposal({
+    valido: true,
+    transcripcion: 'Retrocede',
+    codigo: 2,
+    duracion_ms: 700,
+    proveedor: 'groq',
+  });
+  const exec2 = await controller.confirmProposal(p2.proposal.proposalId);
+  assert.equal(exec2.ok, true);
+  assert.equal(controller.state, CONTROLLER_STATES.CONFIRMADO);
+  assert.equal(controller.activeMovement?.codigo, 2);
+  assert.equal(executed.length, 2);
+  assert.equal(executed[1].codigoFisico, 2);
+});
+
+test('Modo continuo: VISIBILITY_HIDDEN y WSS_LOST envían 12 · DETENER automático y desarman', async () => {
+  const executed = [];
+  const controller = new VoiceCommandController({
+    catalog: REAL_MOD_GRUA_12F_CATALOG,
+    mode: MODES.REAL,
+    continuousMode: true,
+    autoExecute: true,
+    executeCommand: async (cmd) => {
+      executed.push(cmd);
+      return { ok: true };
+    },
+  });
+
+  controller.setAuthStatus(true);
+  controller.setWsStatus(true);
+
+  controller.beginRecording();
+  controller.beginInterpreting();
+  const p1 = controller.receiveProposal({
+    valido: true,
+    transcripcion: 'Avanza',
+    codigo: 1,
+    duracion_ms: 700,
+    proveedor: 'gemini',
+  });
+  await controller.confirmProposal(p1.proposal.proposalId);
+  assert.equal(controller.activeMovement?.codigo, 1);
+
+  // Pérdida de visibilidad envía 12 · DETENER y desarma
+  controller.handleSafetyInterrupt('VISIBILITY_HIDDEN', 'Pestaña oculta');
+  assert.equal(controller.state, CONTROLLER_STATES.DESARMADO);
+  assert.equal(controller.activeMovement, null);
+  assert.equal(executed.at(-1).codigoFisico, 12);
+
+  // Nuevo movimiento continuo + pérdida WSS en modo REAL envía 12 · DETENER y pasa a ERROR
+  controller.beginRecording();
+  controller.beginInterpreting();
+  const p2 = controller.receiveProposal({
+    valido: true,
+    transcripcion: 'Retrocede',
+    codigo: 2,
+    duracion_ms: 700,
+    proveedor: 'gemini',
+  });
+  await controller.confirmProposal(p2.proposal.proposalId);
+  controller.setWsStatus(false);
+  assert.equal(controller.state, CONTROLLER_STATES.ERROR);
+  assert.equal(controller.activeMovement, null);
+  assert.equal(executed.at(-1).codigoFisico, 12);
+});

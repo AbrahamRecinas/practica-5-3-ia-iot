@@ -37,6 +37,8 @@ export class VoiceCommandController {
   constructor({
     catalog = REAL_MOD_GRUA_12F_CATALOG,
     mode = MODES.LOCAL,
+    continuousMode = false,
+    autoExecute = false,
     executeCommand,
     onStateChange = () => {},
     onLog = () => {},
@@ -57,6 +59,8 @@ export class VoiceCommandController {
 
     this._state = CONTROLLER_STATES.DESARMADO;
     this._mode = mode === MODES.REAL ? MODES.REAL : MODES.LOCAL;
+    this._continuousMode = Boolean(continuousMode);
+    this._autoExecute = Boolean(autoExecute);
     this._catalog = new Map();
     this.setCatalog(catalog);
 
@@ -78,6 +82,14 @@ export class VoiceCommandController {
     return this._mode;
   }
 
+  get continuousMode() {
+    return this._continuousMode;
+  }
+
+  get autoExecute() {
+    return this._autoExecute;
+  }
+
   get currentProposal() {
     return this._currentProposal ? { ...this._currentProposal } : null;
   }
@@ -94,12 +106,29 @@ export class VoiceCommandController {
     return {
       state: this._state,
       mode: this._mode,
+      continuousMode: this._continuousMode,
+      autoExecute: this._autoExecute,
       wsConnected: this._wsConnected,
       authenticated: this._authenticated,
       proposal: this.currentProposal,
       activeMovement: this.activeMovement,
       lastError: this._lastError,
     };
+  }
+
+  setContinuousMode(enabled) {
+    this._continuousMode = Boolean(enabled);
+    if (this._continuousMode) {
+      this._clearPulseTimer();
+    }
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  setAutoExecute(enabled) {
+    this._autoExecute = Boolean(enabled);
+    this._emitState();
+    return this.getSnapshot();
   }
 
   setCatalog(items) {
@@ -172,10 +201,11 @@ export class VoiceCommandController {
   }
 
   /**
-   * Inicia fase GRABANDO desde DESARMADO, PROPUESTA o ERROR (bloqueado si hay movimiento activo).
+   * Inicia fase GRABANDO desde DESARMADO, PROPUESTA o ERROR (y desde CONFIRMADO en modo continuo).
    */
   beginRecording() {
-    if (this._activeMovement) {
+    const canSpeakOverMovement = this._continuousMode && this._state === CONTROLLER_STATES.CONFIRMADO;
+    if (this._activeMovement && !canSpeakOverMovement) {
       return {
         ok: false,
         reason: 'Hay un movimiento activo en curso. Espera a que termine o presiona DETENER (12).',
@@ -185,7 +215,8 @@ export class VoiceCommandController {
     if (
       this._state !== CONTROLLER_STATES.DESARMADO &&
       this._state !== CONTROLLER_STATES.PROPUESTA &&
-      this._state !== CONTROLLER_STATES.ERROR
+      this._state !== CONTROLLER_STATES.ERROR &&
+      !canSpeakOverMovement
     ) {
       return {
         ok: false,
@@ -201,10 +232,11 @@ export class VoiceCommandController {
   }
 
   /**
-   * Pasa de GRABANDO (o entrada de texto de prueba desde DESARMADO/PROPUESTA/ERROR) a INTERPRETANDO.
+   * Pasa de GRABANDO (o entrada de texto de prueba) a INTERPRETANDO.
    */
   beginInterpreting({ fromTextFallback = false } = {}) {
-    if (this._activeMovement) {
+    const canInterruptMovement = this._continuousMode && Boolean(this._activeMovement);
+    if (this._activeMovement && !canInterruptMovement) {
       return {
         ok: false,
         reason: 'Hay un movimiento activo en curso. Presiona DETENER (12) primero.',
@@ -212,7 +244,12 @@ export class VoiceCommandController {
     }
 
     const allowedStates = fromTextFallback
-      ? [CONTROLLER_STATES.DESARMADO, CONTROLLER_STATES.PROPUESTA, CONTROLLER_STATES.ERROR]
+      ? [
+          CONTROLLER_STATES.DESARMADO,
+          CONTROLLER_STATES.PROPUESTA,
+          CONTROLLER_STATES.ERROR,
+          ...(canInterruptMovement ? [CONTROLLER_STATES.CONFIRMADO] : []),
+        ]
       : [CONTROLLER_STATES.GRABANDO];
 
     if (!allowedStates.includes(this._state)) {
@@ -239,7 +276,10 @@ export class VoiceCommandController {
 
     this._currentProposal = null;
     this._lastError = null;
-    this._state = CONTROLLER_STATES.DESARMADO;
+    this._state =
+      this._continuousMode && this._activeMovement
+        ? CONTROLLER_STATES.CONFIRMADO
+        : CONTROLLER_STATES.DESARMADO;
     this._onLog({ level: 'info', source: 'FSM', message: reason });
     this._emitState();
     return { ok: true, state: this._state };
@@ -247,7 +287,7 @@ export class VoiceCommandController {
 
   /**
    * Valida independientemente la propuesta JSON recibida del servicio auxiliar IA.
-   * Nunca ejecuta automáticamente: solo habilita estado PROPUESTA si pasa toda validación.
+   * Habilita estado PROPUESTA si pasa toda validación contra el catálogo real.
    */
   receiveProposal(rawProposal) {
     if (this._state !== CONTROLLER_STATES.INTERPRETANDO) {
@@ -261,7 +301,10 @@ export class VoiceCommandController {
     if (!validation.ok) {
       this._currentProposal = null;
       this._lastError = validation.reason;
-      this._state = CONTROLLER_STATES.DESARMADO;
+      this._state =
+        this._continuousMode && this._activeMovement
+          ? CONTROLLER_STATES.CONFIRMADO
+          : CONTROLLER_STATES.DESARMADO;
       this._onLog({
         level: 'warn',
         source: 'VALIDATOR',
@@ -283,6 +326,7 @@ export class VoiceCommandController {
       codigo: validation.command.codigo_fisico,
       id_comando: validation.command.id_comando,
       nombre_comando: validation.command.nombre,
+      permite_temporizado: validation.command.permite_temporizado,
       duracion_ms: validation.duracion_ms,
       proveedor: String(rawProposal.proveedor || 'desconocido'),
       latencia_ms: Number.isFinite(Number(rawProposal.latencia_ms)) ? Number(rawProposal.latencia_ms) : 0,
@@ -294,7 +338,9 @@ export class VoiceCommandController {
     this._onLog({
       level: 'info',
       source: 'FSM',
-      message: `Propuesta #${this._proposalSeq} lista: ${validation.command.codigo_fisico} · ${validation.command.nombre} (${validation.duracion_ms} ms). Requiere confirmación explícita.`,
+      message: this._autoExecute
+        ? `Propuesta #${this._proposalSeq} validada: ${validation.command.codigo_fisico} · ${validation.command.nombre}. Ejecutando...`
+        : `Propuesta #${this._proposalSeq} lista: ${validation.command.codigo_fisico} · ${validation.command.nombre} (${validation.duracion_ms} ms). Requiere confirmación explícita.`,
     });
     this._emitState();
     return {
@@ -353,8 +399,9 @@ export class VoiceCommandController {
   }
 
   /**
-   * Confirma explícitamente la propuesta vigente y ejecuta un solo movimiento acotado.
-   * Si el código no es 12 (DETENER), programa 12 · DETENER automático tras duracion_ms (500-1000 ms).
+   * Confirma la propuesta vigente y ejecuta el comando.
+   * - En modo continuo (`continuousMode=true`): los movimientos (1..8) permanecen activos hasta recibir 12 · DETENER.
+   * - En modo pulso (`continuousMode=false`): programa 12 · DETENER automático tras duracion_ms (500-1000 ms).
    */
   async confirmProposal(proposalId) {
     if (this._state !== CONTROLLER_STATES.PROPUESTA || !this._currentProposal) {
@@ -365,7 +412,7 @@ export class VoiceCommandController {
       return { ok: false, reason: 'La propuesta ya expiró o fue reemplazada.' };
     }
 
-    if (this._activeMovement) {
+    if (this._activeMovement && !this._continuousMode) {
       return { ok: false, reason: 'Ya hay un movimiento activo en curso.' };
     }
 
@@ -384,16 +431,20 @@ export class VoiceCommandController {
     }
 
     // Consumir propuesta vigente para impedir doble disparo
+    this._clearPulseTimer();
     this._currentProposal = null;
     this._state = CONTROLLER_STATES.CONFIRMADO;
-    this._activeMovement = {
-      proposalId: proposal.proposalId,
-      codigo: proposal.codigo,
-      id_comando: proposal.id_comando,
-      nombre: proposal.nombre_comando,
-      duracion_ms: proposal.duracion_ms,
-      startedAt: this._now(),
-    };
+    this._activeMovement = isStopCommand
+      ? null
+      : {
+          proposalId: proposal.proposalId,
+          codigo: proposal.codigo,
+          id_comando: proposal.id_comando,
+          nombre: proposal.nombre_comando,
+          duracion_ms: proposal.duracion_ms,
+          permite_temporizado: Boolean(proposal.permite_temporizado),
+          startedAt: this._now(),
+        };
     this._emitState();
 
     let execResult;
@@ -402,10 +453,10 @@ export class VoiceCommandController {
         codigoFisico: proposal.codigo,
         idComando: proposal.id_comando,
         nombre: proposal.nombre_comando,
-        duracionMs: proposal.duracion_ms,
+        duracionMs: this._continuousMode ? 0 : proposal.duracion_ms,
         esEmergencia: isStopCommand,
         mode: this._mode,
-        reason: 'CONFIRMED_VOICE_PROPOSAL',
+        reason: this._autoExecute ? 'AUTO_EXECUTED_VOICE_PROPOSAL' : 'CONFIRMED_VOICE_PROPOSAL',
       });
     } catch (error) {
       this._activeMovement = null;
@@ -413,19 +464,37 @@ export class VoiceCommandController {
       return { ok: false, reason: this._lastError };
     }
 
-    // Si durante el await ocurrió un desarme o paro inmediato, no programar pulso
-    if (this._state !== CONTROLLER_STATES.CONFIRMADO || !this._activeMovement) {
-      return { ok: true, interrupted: true, result: execResult };
-    }
-
     if (isStopCommand) {
       this._activeMovement = null;
       this._state = CONTROLLER_STATES.DESARMADO;
       this._emitState();
-      return { ok: true, result: execResult, autoStopScheduled: false };
+      return { ok: true, result: execResult, autoStopScheduled: false, continuous: false };
     }
 
-    // Programar pulso acotado 500–1000 ms seguido de 12 · DETENER automático
+    // Si durante el await ocurrió un desarme o paro inmediato, no continuar
+    if (this._state !== CONTROLLER_STATES.CONFIRMADO || !this._activeMovement) {
+      return { ok: true, interrupted: true, result: execResult };
+    }
+
+    if (this._continuousMode) {
+      if (proposal.permite_temporizado) {
+        this._onLog({
+          level: 'info',
+          source: 'FSM',
+          message: `Movimiento continuo activo: ${proposal.codigo} · ${proposal.nombre_comando} (di «Detener» o pulsa DETENER 12).`,
+        });
+        this._emitState();
+        return { ok: true, result: execResult, autoStopScheduled: false, continuous: true };
+      }
+
+      // Acciones instantáneas (Luces, Sonido, Demo, Encender, Apagar) no quedan bloqueadas como movimiento continuo
+      this._activeMovement = null;
+      this._state = CONTROLLER_STATES.DESARMADO;
+      this._emitState();
+      return { ok: true, result: execResult, autoStopScheduled: false, continuous: false };
+    }
+
+    // Modo pulso acotado 500–1000 ms seguido de 12 · DETENER automático
     const activeProposalId = proposal.proposalId;
     this._pulseTimerId = this._setTimer(async () => {
       this._pulseTimerId = null;
@@ -464,7 +533,7 @@ export class VoiceCommandController {
       this._emitState();
     }, proposal.duracion_ms);
 
-    return { ok: true, result: execResult, autoStopScheduled: true };
+    return { ok: true, result: execResult, autoStopScheduled: true, continuous: false };
   }
 
   /**

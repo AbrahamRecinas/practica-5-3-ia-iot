@@ -14,6 +14,8 @@ import {
   PROVIDERS,
   REAL_MOD_GRUA_12F_CATALOG,
   loadRuntimeConfig,
+  saveAutoExecute,
+  saveContinuousMode,
   savePreferredProvider,
   saveVoiceApiUrl,
 } from './config.js';
@@ -89,6 +91,8 @@ class VoiceControlApp {
     this.controller = new VoiceCommandController({
       catalog: this.catalog,
       mode: this.config.mode,
+      continuousMode: this.config.continuousMode,
+      autoExecute: this.config.autoExecute,
       executeCommand: (cmd) => this._executeVehicleCommand(cmd),
       onStateChange: (snapshot) => this.ui.renderState(snapshot),
       onLog: (entry) => this.ui.appendConsole(entry),
@@ -112,6 +116,10 @@ class VoiceControlApp {
   async init() {
     this.ui.setMode(this.config.mode);
     this.ui.setProvider(this.config.provider);
+    this.ui.setExecutionOptions({
+      autoExecute: this.config.autoExecute,
+      continuousMode: this.config.continuousMode,
+    });
     this.ui.setVoiceApiUrlInput(this.config.voiceApiBaseUrl);
     this.ui.renderVehicleOptions(this.vehicles, this.activeVehicleId);
     this.ui.renderCatalogTable(this.catalog);
@@ -154,6 +162,34 @@ class VoiceControlApp {
     // Selector de proveedor Gemini / Groq
     el.btnProviderGemini.addEventListener('click', () => this._switchProvider(PROVIDERS.GEMINI));
     el.btnProviderGroq.addEventListener('click', () => this._switchProvider(PROVIDERS.GROQ));
+
+    // Opciones de ejecución automática y movimiento continuo
+    el.chkAutoExecute?.addEventListener('change', () => {
+      const enabled = saveAutoExecute(el.chkAutoExecute.checked);
+      this.config.autoExecute = enabled;
+      this.controller.setAutoExecute(enabled);
+      this.ui.appendConsole({
+        level: 'info',
+        source: 'APP',
+        message: `Ejecución automática ${enabled ? 'activada' : 'desactivada (requiere confirmación manual)'}.`,
+      });
+    });
+    el.chkContinuousMode?.addEventListener('change', () => {
+      const enabled = saveContinuousMode(el.chkContinuousMode.checked);
+      this.config.continuousMode = enabled;
+      this.controller.setContinuousMode(enabled);
+      this.ui.setExecutionOptions({
+        autoExecute: this.config.autoExecute,
+        continuousMode: enabled,
+      });
+      this.ui.appendConsole({
+        level: 'info',
+        source: 'APP',
+        message: enabled
+          ? 'Modo movimiento continuo activado (el vehículo avanza hasta recibir 12 · DETENER).'
+          : 'Modo pulso acotado activado (500–1000 ms + 12 · DETENER automático).',
+      });
+    });
 
     // Controles de audio
     el.btnRecord.addEventListener('click', () => this._startRecording());
@@ -603,7 +639,7 @@ class VoiceControlApp {
         jwt: this.apiClient.token,
       });
 
-      this._handleAiResponse(proposal, clientLatencyMs);
+      await this._handleAiResponse(proposal, clientLatencyMs);
     } catch (error) {
       this._handleAiError(error);
     }
@@ -634,34 +670,43 @@ class VoiceControlApp {
         jwt: this.apiClient.token,
       });
 
-      this._handleAiResponse(proposal, clientLatencyMs);
+      await this._handleAiResponse(proposal, clientLatencyMs);
     } catch (error) {
       this._handleAiError(error);
     }
   }
 
-  _handleAiResponse(rawProposal, clientLatencyMs) {
+  async _handleAiResponse(rawProposal, clientLatencyMs) {
     const latency = Number.isFinite(rawProposal?.latencia_ms) ? rawProposal.latencia_ms : clientLatencyMs;
     const result = this.controller.receiveProposal(rawProposal);
 
     if (result.accepted) {
+      const willAutoExec = this.controller.autoExecute;
       this.ui.setPipelineStages({
         s1: { state: 'done', text: `"${result.proposal.transcripcion}"` },
         s2: { state: 'done', text: `${result.proposal.codigo} · ${result.proposal.nombre_comando}` },
-        s3: { state: 'idle', text: 'Esperando confirmación' },
+        s3: {
+          state: willAutoExec ? 'active' : 'idle',
+          text: willAutoExec ? 'Ejecutando automáticamente...' : 'Esperando confirmación',
+        },
       });
       this.ui.renderProposalCard({
         proposal: result.proposal,
         rawJson: rawProposal,
         provider: this.config.provider,
         latencyMs: latency,
+        continuousMode: this.controller.continuousMode,
       });
       this.ui.appendConsole({
         level: 'info',
         source: 'IA',
-        message: `Propuesta validada (${this.config.provider.toUpperCase()}): "${result.proposal.transcripcion}" → ${result.proposal.codigo} · ${result.proposal.nombre_comando} (${result.proposal.duracion_ms} ms).`,
+        message: `Propuesta validada (${this.config.provider.toUpperCase()}): "${result.proposal.transcripcion}" → ${result.proposal.codigo} · ${result.proposal.nombre_comando}.`,
         latencyMs: latency,
       });
+
+      if (willAutoExec) {
+        await this.controller.confirmProposal(result.proposal.proposalId);
+      }
     } else {
       this.ui.setPipelineStages({
         s1: { state: 'done', text: rawProposal?.transcripcion ? `"${rawProposal.transcripcion}"` : 'Sin voz válida' },
@@ -673,6 +718,7 @@ class VoiceControlApp {
         rejectedReason: result.reason,
         provider: this.config.provider,
         latencyMs: latency,
+        continuousMode: this.controller.continuousMode,
       });
     }
   }

@@ -33,6 +33,8 @@ export class VoiceUI {
       fsmStateBadge: doc.getElementById('fsmStateBadge'),
       btnProviderGemini: doc.getElementById('btnProviderGemini'),
       btnProviderGroq: doc.getElementById('btnProviderGroq'),
+      chkAutoExecute: doc.getElementById('chkAutoExecute'),
+      chkContinuousMode: doc.getElementById('chkContinuousMode'),
 
       audioStatusLabel: doc.getElementById('audioStatusLabel'),
       recordTimerText: doc.getElementById('recordTimerText'),
@@ -95,7 +97,18 @@ export class VoiceUI {
     };
 
     this._maxConsoleEntries = 120;
+    this._continuousMode = true;
     this.drawWaveform(null, 0);
+  }
+
+  setExecutionOptions({ autoExecute, continuousMode }) {
+    this._continuousMode = Boolean(continuousMode);
+    if (this.el.chkAutoExecute) {
+      this.el.chkAutoExecute.checked = Boolean(autoExecute);
+    }
+    if (this.el.chkContinuousMode) {
+      this.el.chkContinuousMode.checked = Boolean(continuousMode);
+    }
   }
 
   setStatusPill(pillKey, { text, level = 'neutral' }) {
@@ -188,11 +201,12 @@ export class VoiceUI {
     const isInterpreting = state === CONTROLLER_STATES.INTERPRETANDO;
     const isProposal = state === CONTROLLER_STATES.PROPUESTA && Boolean(proposal);
     const isConfirmed = state === CONTROLLER_STATES.CONFIRMADO || Boolean(activeMovement);
+    const allowVoiceWhileMoving = Boolean(snapshot.continuousMode && activeMovement);
 
-    this.el.btnRecord.disabled = isRecording || isInterpreting || isConfirmed;
+    this.el.btnRecord.disabled = isRecording || isInterpreting || (isConfirmed && !allowVoiceWhileMoving);
     this.el.btnFinishRecord.disabled = !isRecording;
     this.el.btnCancelRecord.disabled = !(isRecording || isInterpreting);
-    this.el.btnSendFallbackText.disabled = isRecording || isInterpreting || isConfirmed;
+    this.el.btnSendFallbackText.disabled = isRecording || isInterpreting || (isConfirmed && !allowVoiceWhileMoving);
 
     this.el.btnConfirmProposal.disabled = !isProposal;
     this.el.btnCancelProposal.disabled = !isProposal;
@@ -200,7 +214,11 @@ export class VoiceUI {
     if (isInterpreting) {
       this.setAudioStatus('Consultando servicio auxiliar IA...');
     } else if (isConfirmed && activeMovement) {
-      this.setAudioStatus(`Ejecutando pulso ${activeMovement.codigo} · ${activeMovement.nombre}...`);
+      this.setAudioStatus(
+        snapshot.continuousMode
+          ? `En movimiento continuo: ${activeMovement.codigo} · ${activeMovement.nombre} (di "Detener" o pulsa DETENER 12)`
+          : `Ejecutando pulso ${activeMovement.codigo} · ${activeMovement.nombre}...`,
+      );
     } else if (!isRecording && lastError) {
       this.setAudioStatus(lastError);
     } else if (!isRecording && state === CONTROLLER_STATES.DESARMADO) {
@@ -208,7 +226,7 @@ export class VoiceUI {
     }
   }
 
-  renderProposalCard({ proposal = null, rawJson = null, rejectedReason = '', provider = '', latencyMs = null }) {
+  renderProposalCard({ proposal = null, rawJson = null, rejectedReason = '', provider = '', latencyMs = null, continuousMode = this._continuousMode }) {
     if (latencyMs !== null && Number.isFinite(latencyMs)) {
       this.el.lastLatencyText.textContent = `Latencia IA: ${latencyMs} ms`;
     }
@@ -218,7 +236,8 @@ export class VoiceUI {
       this.el.proposalMetaText.textContent = `Propuesta #${proposal.proposalId} · ${String(proposal.proveedor || provider).toUpperCase()}`;
       this.el.proposalTranscriptText.textContent = `"${proposal.transcripcion}"`;
       this.el.proposalCommandText.textContent = `${proposal.codigo} · ${proposal.nombre_comando}`;
-      this.el.proposalDurationBadge.textContent = `${proposal.duracion_ms} ms`;
+      this.el.proposalDurationBadge.textContent =
+        continuousMode && proposal.permite_temporizado ? 'Continuo (hasta DETENER)' : `${proposal.duracion_ms} ms`;
       this.el.proposalDurationBadge.className = 'badge text-bg-warning';
       this.el.proposalRejectionText.classList.add('d-none');
       this.el.proposalRejectionText.textContent = '';

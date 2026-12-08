@@ -9,6 +9,8 @@ export const STORAGE_KEYS = Object.freeze({
   PROVIDER: 'p53_ai_provider',
   SESSION_JWT: 'p53_jwt_access_token',
   SESSION_USER: 'p53_jwt_user',
+  AUTO_EXECUTE: 'p53_auto_execute',
+  CONTINUOUS_MODE: 'p53_continuous_mode',
 });
 
 export const PROVIDERS = Object.freeze({
@@ -97,6 +99,8 @@ export function getDefaultVoiceApiUrl() {
 export function loadRuntimeConfig() {
   let savedVoiceUrl = '';
   let savedProvider = PROVIDERS.GEMINI;
+  let autoExecute = true;
+  let continuousMode = true;
 
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
@@ -104,6 +108,14 @@ export function loadRuntimeConfig() {
       const rawProv = window.localStorage.getItem(STORAGE_KEYS.PROVIDER);
       if (rawProv === PROVIDERS.GEMINI || rawProv === PROVIDERS.GROQ) {
         savedProvider = rawProv;
+      }
+      const rawAuto = window.localStorage.getItem(STORAGE_KEYS.AUTO_EXECUTE);
+      if (rawAuto === 'false') {
+        autoExecute = false;
+      }
+      const rawCont = window.localStorage.getItem(STORAGE_KEYS.CONTINUOUS_MODE);
+      if (rawCont === 'false') {
+        continuousMode = false;
       }
     } catch {
       // Ignorar si el almacenamiento local está restringido
@@ -116,7 +128,33 @@ export function loadRuntimeConfig() {
     provider: savedProvider,
     mode: MODES.LOCAL,
     vehicleId: ENDPOINTS.DEFAULT_VEHICLE_ID,
+    autoExecute,
+    continuousMode,
   };
+}
+
+export function saveAutoExecute(enabled) {
+  const flag = Boolean(enabled);
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.AUTO_EXECUTE, String(flag));
+    } catch {
+      // Sin persistencia
+    }
+  }
+  return flag;
+}
+
+export function saveContinuousMode(enabled) {
+  const flag = Boolean(enabled);
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.CONTINUOUS_MODE, String(flag));
+    } catch {
+      // Sin persistencia
+    }
+  }
+  return flag;
 }
 
 export function saveVoiceApiUrl(rawUrl) {
